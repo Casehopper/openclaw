@@ -175,11 +175,28 @@ export class TeamsHttpStream {
     this.loop.stop();
     await this.loop.waitForInFlight();
 
-    // If no text was streamed (e.g. agent sent a card via tool instead of
-    // streaming text), just return. Teams auto-clears the informative progress
-    // bar after its streaming timeout. Sending an empty final message fails
-    // with 403.
+    // If no text was accumulated (e.g. agent sent a card via tool instead of
+    // streaming text), we must still close any open stream. If sendInformativeUpdate()
+    // was called before the response, Teams opened a stream and assigned a streamId.
+    // Returning early without sending streamType:'final' leaves that stream open
+    // indefinitely — Teams renders a permanent "Stop" button between message bubbles.
+    //
+    // Fix: when streamId is set but accumulatedText is empty, send a final activity
+    // with a zero-width space (U+200B). The character is invisible to users and
+    // satisfies the Teams Streaming API (empty string returns HTTP 403).
     if (!this.accumulatedText.trim()) {
+      if (this.streamId) {
+        try {
+          await this.sendActivity({
+            type: "message",
+            text: "\u200B",
+            channelData: { feedbackLoopEnabled: this.feedbackLoopEnabled },
+            entities: [AI_GENERATED_ENTITY, buildStreamInfoEntity(this.streamId, "final")],
+          });
+        } catch {
+          // Best effort — stream will auto-close after Teams timeout
+        }
+      }
       return;
     }
 

@@ -85,12 +85,42 @@ describe("TeamsHttpStream", () => {
     expect(sendActivity).not.toHaveBeenCalled();
   });
 
-  it("finalize with no content does nothing", async () => {
+  it("finalize with no content and no streamId does nothing", async () => {
     const sendActivity = vi.fn(async () => ({ id: "x" }));
     const stream = new TeamsHttpStream({ sendActivity });
 
     await stream.finalize();
     expect(sendActivity).not.toHaveBeenCalled();
+  });
+
+  it("finalize with no content but open stream sends zero-width space to close stream", async () => {
+    // Regression: when sendInformativeUpdate() opened a stream but accumulatedText
+    // remains empty, finalize() must send a final activity to close the stream.
+    // Without this fix, Teams renders a permanent \"Stop\" button between message bubbles.
+    const sent: unknown[] = [];
+    const stream = new TeamsHttpStream({
+      sendActivity: vi.fn(async (activity) => {
+        sent.push(activity);
+        return { id: "stream-1" };
+      }),
+    });
+
+    // Simulate: informative update opened a stream, but no text was accumulated
+    await stream.sendInformativeUpdate("Thinking...");
+    // Do NOT call stream.update() — accumulatedText stays empty
+    await stream.finalize();
+
+    // Should have sent: [informative, final-with-zwsp]
+    expect(sent.length).toBe(2);
+    const finalActivity = sent[1] as Record<string, unknown>;
+    expect(finalActivity.type).toBe("message");
+    expect(finalActivity.text).toBe("\u200B");
+    const entities = finalActivity.entities as Array<Record<string, unknown>>;
+    expect(entities).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: "streaminfo", streamType: "final", streamId: "stream-1" }),
+      ]),
+    );
   });
 
   it("finalize sends content even if no chunks were streamed", async () => {
